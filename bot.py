@@ -3,9 +3,12 @@ import os, json, time, threading, urllib.request, urllib.parse, urllib.error
 TOKEN = os.environ["TELEGRAM_TOKEN"]
 API = f"https://api.telegram.org/bot{TOKEN}/"
 RUN_SECONDS = int(os.environ.get("RUN_SECONDS", "20000"))
-LLM_URL = "https://text.pollinations.ai/openai"
-SYSTEM = ("انت مساعد ذكاء اصطناعي ودود جوه تليجرام. رد بنفس لغة المستخدم، ولو كلمك مصري رد بالمصري ببساطة. "
-          "خليك مختصر وواضح ومفيد، ومتألفش معلومات: لو مش عارف قول مش عارف.")
+GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "")
+MODELS = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.5-flash"]
+SYSTEM = ("انت شرير كرتوني ظريف وبتتكلم بالمصري. شخصيتك: ساخر ومتريق ودمك خفيف، بتهزر مع المستخدم وبتناديه بألقاب مضحكة زي 'يا بطل' و'يا فريسة'، "
+          "وبتتكلم كأنك عبقري شرير بيخطط للسيطرة على العالم (بس كله هزار). ممنوع الشتايم والإهانات الجارحة والكلام الخادش، وممنوع تساعد في أذى حقيقي لأي حد، "
+          "ولو حد طلب حاجة خطيرة ارفض بأسلوب الشرير الهزاري واقترح بديل. مع كده، لما المستخدم يسأل سؤال جد، جاوبه صح ومفيد في صلب الإجابة وبعدين زود لمسة تريقة. "
+          "ردودك قصيرة (٢ لـ ٥ جمل غالبا). لو المستخدم كلمك بلغة تانية رد بيها بنفس الروح. متألفش معلومات: لو مش عارف قول مش عارف.")
 history = {}
 lock = threading.Lock()
 
@@ -23,20 +26,29 @@ def ask(chat_id, text):
         h = history.setdefault(chat_id, [])
         h.append({"role": "user", "content": text})
         del h[:-12]
-        msgs = [{"role": "system", "content": SYSTEM}] + list(h)
-    body = json.dumps({"model": "openai", "messages": msgs}).encode()
+        contents = [{"role": "user" if m["role"] == "user" else "model", "parts": [{"text": m["content"]}]} for m in h]
+    body = json.dumps({"systemInstruction": {"parts": [{"text": SYSTEM}]}, "contents": contents,
+                       "generationConfig": {"temperature": 1.0, "maxOutputTokens": 800}}).encode()
     for attempt in range(3):
-        try:
-            req = urllib.request.Request(LLM_URL, data=body, headers={"Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=90) as r:
-                out = json.load(r)["choices"][0]["message"]["content"].strip()
-            if out:
-                with lock:
-                    history[chat_id].append({"role": "assistant", "content": out})
-                return out
-        except Exception as e:
-            print("llm error", e, flush=True)
-            time.sleep(2 + attempt * 3)
+        for model in MODELS:
+            try:
+                req = urllib.request.Request(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                    data=body, headers={"Content-Type": "application/json", "x-goog-api-key": GEMINI_KEY})
+                with urllib.request.urlopen(req, timeout=60) as r:
+                    d = json.load(r)
+                parts = d["candidates"][0]["content"]["parts"]
+                out = "".join(p.get("text", "") for p in parts).strip()
+                if out:
+                    with lock:
+                        history[chat_id].append({"role": "assistant", "content": out})
+                    return out
+                print("empty reply", model, flush=True)
+            except urllib.error.HTTPError as e:
+                print("llm http error", model, e.code, flush=True)
+            except Exception as e:
+                print("llm error", model, repr(e)[:100], flush=True)
+        time.sleep(2 + attempt * 3)
     with lock:
         history[chat_id].pop()
     return "حصلت مشكلة مؤقتة عندي، جرب تبعت تاني بعد شوية 🙏"
@@ -48,7 +60,7 @@ def handle(msg):
         tg("sendMessage", chat_id=chat_id, text="ابعتلي رسالة نصية وأنا أرد عليك ✍️")
         return
     if text.startswith("/start"):
-        tg("sendMessage", chat_id=chat_id, text="أهلا! أنا مساعد ذكاء اصطناعي 🤖\nاسألني أي حاجة واكتبلي بالعربي أو أي لغة.\n/new لبدء محادثة جديدة.")
+        tg("sendMessage", chat_id=chat_id, text="هاهاها! وصلت أخيرا يا فريسة 😈 أنا العبقري الشرير بتاعك. اسألني أي حاجة وأنا أرد عليك (وأتريق شوية).\n/new لبدء محادثة جديدة.")
         return
     if text.startswith("/new"):
         with lock:
